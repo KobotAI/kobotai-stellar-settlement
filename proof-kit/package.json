@@ -1,0 +1,15 @@
+{
+  "name": "kobotai-scf46-proof-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Generates T01, T03, T04 evidence on Stellar TESTNET and Bridge SANDBOX; redacts T02 captures.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "t01": "node t01-attribution.mjs",
+    "t02:redact": "node t02-redact.mjs",
+    "t03": "node t03-idempotency.mjs",
+    "t04": "node t04-timeout.mjs"
+  },
+  "dependencies": { "@stellar/stellar-sdk": "^13.3.0" }
+}
