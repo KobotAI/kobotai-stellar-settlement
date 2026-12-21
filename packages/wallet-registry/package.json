@@ -1,0 +1,8 @@
+{
+  "name": "@kobotai/wallet-registry",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "src/index.mjs",
+  "dependencies": { "@stellar/stellar-base": "15.0.0" }
+}

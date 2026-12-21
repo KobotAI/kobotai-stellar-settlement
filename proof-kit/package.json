@@ -3,13 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Generates T01, T03, T04 evidence on Stellar TESTNET and Bridge SANDBOX; redacts T02 captures.",
+  "description": "Local Stellar TESTNET and simulated BRIDGE-SANDBOX checks.",
   "license": "Apache-2.0",
   "scripts": {
     "t01": "node t01-attribution.mjs",
+    "t02": "node t02-bridge.mjs",
     "t02:redact": "node t02-redact.mjs",
     "t03": "node t03-idempotency.mjs",
-    "t04": "node t04-timeout.mjs"
+    "t04": "node t04-timeout.mjs",
+    "t07": "node t07-reconcile.mjs",
+    "wallets": "node verify-wallets.mjs",
+    "buyer": "node setup-buyer.mjs"
   },
-  "dependencies": { "@stellar/stellar-sdk": "^13.3.0" }
+  "dependencies": { "@stellar/stellar-base": "15.0.0" }
 }

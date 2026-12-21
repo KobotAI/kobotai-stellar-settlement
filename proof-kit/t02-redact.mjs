@@ -1,31 +1,39 @@
-// T02 helper — redact Bridge SANDBOX captures before attaching them.
-// Keeps IDs, states, timestamps, amounts, currencies, payment rails and Stellar addresses/memos.
-// Removes keys, secrets, signatures, personal data; masks bank account numbers to the last four.
-// Run: node t02-redact.mjs captures/  (every *.json in the folder → output/T02/<name>.redacted.json)
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { StrKey } from '@stellar/stellar-base';
+import { runProof, SANDBOX } from './lib.mjs';
 
-const DROP = /^(api[-_]?key|authorization|secret|webhook[-_]?secret|x-webhook-signature|signature|password|token)$/i;
-const PERSONAL = /^(first_name|last_name|full_name|name|email|phone|phone_number|birth_date|dob|tax_identification_number|ssn|street_line_1|street_line_2|postal_code|id_number|document_number)$/i;
-const ACCOUNT = /^(account_number|bank_account_number|iban|routing_number|bank_routing_number)$/i;
+const containers = new Set(['data', 'event_object', 'destination', 'receipt', 'transfer']);
+const idField = /^(?:id|(?:customer|event|event_object|virtual_account|activity|transfer|bridge_transfer|deposit|intent)_id)$/;
+const amountField = /^(?:(?:initial_|final_|subtotal_|developer_fee_|exchange_fee_|merchant_|fee_)?amount|developer_fee(?:_percent)?|bridge_fee|exchange_fee|gas_fee)$/;
+const tokenField = /^(?:state|type|event_type|event_category|status|payment_rail|currency|final_currency|destination_currency)$/;
 
-export function redact(v, key = '') {
-  if (Array.isArray(v)) return v.map((x) => redact(x, key));
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x, k)]));
-  if (typeof v !== 'string') return v;
-  if (DROP.test(key)) return '[REDACTED — secret]';
-  if (PERSONAL.test(key)) return '[REDACTED — personal data]';
-  if (ACCOUNT.test(key)) return v.length > 4 ? `••••${v.slice(-4)}` : '••••';
-  return v;
+// Extract known protocol fields rather than trying to enumerate every personal,
+// banking or authentication field that could appear in a future response.
+export function redact(value) {
+  if (Array.isArray(value)) return value.map(redact);
+  const result = {};
+  if (!value || typeof value !== 'object') return result;
+  for (const [key, v] of Object.entries(value)) {
+    if (containers.has(key) && v && typeof v === 'object') result[key] = redact(v);
+    if (typeof v !== 'string' || /^sk-|S[A-Z2-7]{55}|PRIVATE KEY/i.test(v)) continue;
+    if (idField.test(key) && /^[\w-][\w.:-]{0,127}$/.test(v) && !/^\d{7,}$/.test(v)) result[key] = v;
+    if (amountField.test(key) && /^\d{1,12}(?:\.\d{1,16})?$/.test(v)) result[key] = v;
+    if (tokenField.test(key) && /^[a-z][a-z_.]{0,63}$/i.test(v)) result[key] = v;
+    if (['address', 'to_address', 'merchant_wallet'].includes(key) && StrKey.isValidEd25519PublicKey(v)) result[key] = v;
+    if (['created_at', 'updated_at'].includes(key) && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v)) result[key] = v;
+  }
+  return result;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const src = process.argv[2] || 'captures';
-  const out = path.join('output', 'T02'); fs.mkdirSync(out, { recursive: true });
-  for (const f of fs.readdirSync(src).filter((n) => n.endsWith('.json'))) {
-    const data = JSON.parse(fs.readFileSync(path.join(src, f), 'utf8'));
-    fs.writeFileSync(path.join(out, f.replace(/\.json$/, '.redacted.json')), JSON.stringify({ environment: 'BRIDGE SANDBOX', ...redact(data) }, null, 2));
-    console.log(`redacted ${f}`);
-  }
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await runProof('T02-redacted', SANDBOX, report => {
+    report.stage = 'extract public sandbox fields';
+    const src = process.argv[2] ?? 'captures';
+    for (const name of readdirSync(src).filter(name => name.endsWith('.json'))) {
+      report.results.push(redact(JSON.parse(readFileSync(join(src, name), 'utf8'))));
+    }
+    return report.results.length > 0;
+  });
 }
