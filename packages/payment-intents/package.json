@@ -1,1 +1,13 @@
-{ "name": "@kobotai/payment-intents", "version": "0.1.0", "license": "Apache-2.0", "type": "module", "main": "src/index.mjs" }
+{
+  "name": "@kobotai/payment-intents",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./wallets-kit": "./src/wallets-kit.mjs"
+  },
+  "dependencies": { "@stellar/stellar-base": "15.0.0" }
+}
