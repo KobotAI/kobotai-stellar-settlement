@@ -21,10 +21,11 @@ Merchants hold their own self-custodial wallets. KobotAI never holds merchant fu
 | `packages/horizon-detector` | Watches Horizon and attributes payments to intents by memo (settled / underpaid / overpaid / manual review) |
 | `packages/bridge-adapter` | Bridge sandbox customers, USD virtual accounts, Stellar-destination transfers, signed webhooks, idempotency keys |
 | `packages/ledger` | Double-entry journal and reconciliation; the trial balance must equal zero |
+| `packages/wallet-registry` | Proves wallet control, checks Circle USDC trustlines and manages verified destinations |
 | `lib/` | Shared amounts (integer stroops), the state store, and the pinned Testnet and sandbox endpoints |
 | `proof-kit/` | Scripts that generate the T01–T04 evidence on Testnet / sandbox |
 
-Merchant wallet registration is a separate package and is not in this repository yet. The packages above take a `registry` object with `getActiveWallet(merchant_id)`.
+The packages above accept a `registry` object with `getActiveWallet(merchant_id)`; wallet registration is implemented by `packages/wallet-registry`.
 
 ## Getting started
 
