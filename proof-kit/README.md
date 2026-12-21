@@ -1,58 +1,34 @@
-# KobotAI — SCF #46 proof kit (T01–T04)
+# Local Testnet and sandbox checks
 
-Generates the real artefacts for the T01–T04 proof documents. **Stellar TESTNET and Bridge SANDBOX only** — the scripts refuse to run against Mainnet or a non-sandbox Bridge URL. Secrets are read from environment variables and never written to output.
+Install from the repository root (`npm install`, Node 20+). Run `npm run <script> --workspace proof-kit` or use `./proof-kit/run-proofs.ps1 -Proof t01` in PowerShell. Without arguments, PowerShell runs `t01`, `t02`, `t03`, `t04`, `t07` in sequence and stops on a nonzero exit. **These commands contact Stellar TESTNET or BRIDGE-SANDBOX.** Only `npm test` is offline.
 
-## Setup (5 minutes)
+## Prepare the accounts
 
-```bash
-npm install
-```
+1. Supply process variables securely. `.env.example` lists names only; scripts don't read credentials from files in this repository. Set `PROOF_OPERATOR` to a short non-personal operator alias and `SETTLEMENT_STATE_DIR` to an existing private absolute directory outside the repository. Run one process at a time. Keep this directory across retries. Don't share it or reuse it across unrelated installations.
+2. Set `FEE_ACCOUNT` to the separate 2-of-3 Testnet G-address with an authorized Circle USDC trustline. No fee signer is needed. Use a separate Testnet `WALLET_SIGNER_SECRET` for ownership challenges. Populate `WALLET_DENYLIST` with comma-separated internal addresses. The registry rejects multisig merchant wallets.
+3. Use `buyer` to check a public `BUYER_ADDRESS` and set up the [buyer trustline](../docs/buyer-testnet.md). Only direct payment runs also require the corresponding dedicated Testnet `BUYER_SECRET`. Use a different wallet for the merchant.
+4. For first registration, set `MERCHANT_ID` and `MERCHANT_ADDRESS` and run `wallets` without `SIGNED_CHALLENGE_XDR`. Have the owner add their Testnet signature in their wallet **without submitting the transaction**. Run `wallets` again with the returned `SIGNED_CHALLENGE_XDR` within five minutes, then unset it. The tool never accepts a merchant secret. For replacements use the [authenticated registry API](../packages/wallet-registry/README.md).
 
-Node 18+ required. Every run writes to `output/<ID>/` — attach that folder's files behind the matching proof document.
+## Run payments
 
-## T01 — Testnet payment attribution (~3 minutes, no keys needed)
+For each command, set the named variable to a JSON array of objects. Each object has exactly three fields: `order_id` (actual UUID string), `amount` (positive digit **string in stroops**, 10,000,000 per USDC), and `scenario` (see table). Use unique order IDs for distinct operations. Run one merchant at a time. Do not change an order to retry a submission or reset the state directory after an ambiguous response.
 
-```bash
-ORDERS=ORD-2026-1187,ORD-2026-1188,ORD-2026-1189,ORD-2026-1190,ORD-2026-1191,ORD-2026-1192,ORD-2026-1193 \
-MERCHANT_ID=M-0412 npm run t01
-```
+| Command | Input | Scenarios and effect |
+| --- | --- | --- |
+| `t01` | `T01_ORDERS` | `exact` sends the original split. `under` or `over` changes only the merchant leg by one stroop. `no_memo` deliberately omits the memo. Every case submits a Testnet payment and checks Horizon. |
+| `t02` | `T02_ORDERS` | `bridge` uses a USD virtual account, simulates deposits, reads history through `payment_processed`, checks actual fees, then verifies a signed webhook. Use different gross amounts representable in USD cents. |
+| `t03` | `T03_ORDERS` | `direct` submits the same signed envelope concurrently and once more; `bridge` repeats a fixed-fee transfer request. |
+| `t04` | `T04_ORDERS` | `direct` or `bridge` deliberately drops the first successful response at the client. Checks the Horizon hash lookup or the stable Bridge key and returned object ID. This is fault injection, not a claim of a provider outage. |
+| `t07` | Existing stores | Read the entire intent and journal state without posting. Pending writes, missing matches, amount or route discrepancies, orphan legs and unresolved review items fail the command. |
 
-`ORDERS` must list 7 real KobotAI order IDs (the script creates one intent per order). Produces `intents.json`, `hashes.txt` (with stellar.expert links), `reconciliation.csv`, `log.jsonl`, `accounts.json`, `summary.md`. Pass = 5 funded, 1 underpaid, 1 overpaid, 2 manual_review.
+For `t03` and `t04`, only the explicitly selected paths run. Each produces a separate report. A Bridge transfer request ID is **not** a delivery. A run containing intentionally incorrect payments, unresolved orders or transfer creation alone cannot produce a clean reconciliation. Don't remove these rows or edit reports to make a run pass.
 
-The asset is a **test-issued "USDC" on Testnet** (labelled as such in every file). To use Circle's Testnet USDC instead, set `ASSET_ISSUER` to Circle's Testnet issuer and `BUYER_SECRET` to a Testnet account already holding it.
+## Bridge inputs
 
-If your own payment-intent service and detector already run on Testnet, run this against them instead: create the 7 intents in your system, pay them from `buyer`, and attach your detector's log and reconciliation export. The document wording covers either case — say which.
+Use `BRIDGE_API_KEY` from the sandbox and an existing `BRIDGE_CUSTOMER_ID`. For `t02` only, you can instead supply synthetic `BRIDGE_KYC_NAME` and `BRIDGE_KYC_EMAIL` to request a hosted link and simulate approval. If the link doesn't yet have a customer, complete sandbox onboarding before retrying. Fixed transfers require a gross and 4% fee exactly representable in USD cents. A sandbox delivery is **SIMULATED**, not a Testnet transaction.
 
-## T02 — Bridge sandbox (redaction only)
+For webhook verification, set `BRIDGE_WEBHOOK_PUBLIC_KEY` to the endpoint's RSA public PEM and `BRIDGE_WEBHOOK_CAPTURE` to a private file outside the checkout containing `headers` and the exact raw HTTP `body` string. Use a fresh delivery from this virtual account (within ten minutes). The tool checks the signature, duplicate delivery and a modified body locally; it never forwards captures. If no webhook arrives, the run reports `NOT_RUN` and cannot pass. Rerun with the same orders and state when a signed delivery is available. `t02:redact -- <directory>` extracts only known protocol fields from local JSON captures; review the result before sharing it.
 
-Save the raw sandbox responses and webhook bodies you captured into `captures/*.json`, then:
+## Output
 
-```bash
-npm run t02:redact -- captures
-```
-
-Writes `output/T02/*.redacted.json`: IDs, states, timestamps, amounts, rails and Stellar addresses/memos kept; keys, signatures and personal data removed; bank account numbers masked to the last four.
-
-## T03 — Idempotency (~2 minutes; Parts B and C optional)
-
-```bash
-npm run t03                                          # Part A only
-BRIDGE_API_KEY=sk-test-... npm run t03               # + Part B (needs bridge-transfer.json)
-KOBOT_WEBHOOK_URL=https://staging.../webhooks/bridge npm run t03   # + Part C (needs webhook-capture.json)
-```
-
-- `bridge-transfer.json` — the exact sandbox transfer request body your adapter sends (Stellar destination with `blockchain_memo`). Copy it from your adapter's logs so it matches the Bridge API version you use.
-- `webhook-capture.json` — `{ "headers": { ...as received, incl. signature header... }, "body": "<raw body string>" }` from one real sandbox webhook.
-
-## T04 — Ambiguous timeout (~1 minute; Part B optional)
-
-```bash
-npm run t04
-BRIDGE_API_KEY=sk-test-... npm run t04               # + Part B
-```
-
-Part A aborts a withdrawal submit client-side after 1 ms, queries Horizon by hash, waits out the 30-second time bound if the transaction is unseen, and only then resubmits — with the same sequence number, so at most one transaction can ever apply. Pass = exactly one on-chain payment with the withdrawal memo.
-
-## Rules
-
-Never edit an output file by hand. Never rename TESTNET or SANDBOX artefacts to suggest production. If a part fails, attach the failing summary and fix — or leave that proof out of the application.
+Run from a Git checkout so metadata identifies the source revision. Each run writes a new private JSON file under the ignored `proof-kit/output/`, with the environment, UTC timestamp, commit, dirty flag and operator. Inspect the last stage and actual results on failure. No signed XDR, headers, names, phone numbers or private keys belong in output. Failed checks return nonzero. Do not commit outputs or captures.

@@ -1,80 +1,92 @@
-// Shared helpers for the KobotAI SCF #46 proof kit (Stellar TESTNET only).
-import * as S from '@stellar/stellar-sdk';
-import fs from 'node:fs';
-import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createWalletRegistry } from '@kobotai/wallet-registry';
+import { stroops } from '../lib/amounts.mjs';
+import '../lib/testnet.mjs';
 
-export const { Horizon, Keypair, TransactionBuilder, Networks, Operation, Asset, Memo, BASE_FEE } = S;
-export const HORIZON = process.env.HORIZON_URL || 'https://horizon-testnet.stellar.org';
-export const FRIENDBOT = process.env.FRIENDBOT_URL || 'https://friendbot.stellar.org';
-export const PASSPHRASE = Networks.TESTNET;
-export const server = new Horizon.Server(HORIZON);
-export const explorer = (hash) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
-export const ENV_LABEL = 'STELLAR TESTNET';
+export const TESTNET = 'TESTNET';
+export const SANDBOX = 'BRIDGE-SANDBOX';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const output = join(root, 'proof-kit', 'output');
 
-if (!HORIZON.includes('testnet')) {
-  console.error('Refusing to run: this kit is for Stellar TESTNET only.');
-  process.exit(1);
+export function required(name) {
+  const value = process.env[name];
+  if (!value?.trim()) throw new Error(`Missing ${name}`);
+  return value.trim();
 }
 
-export function outDir(id) {
-  const d = path.join('output', id);
-  fs.mkdirSync(d, { recursive: true });
-  return d;
+export function stateFile(name) {
+  const dir = required('SETTLEMENT_STATE_DIR');
+  if (!isAbsolute(dir)) throw new Error('Use an absolute state directory');
+  const resolved = realpathSync(dir);
+  if ((resolved + sep).startsWith(realpathSync(root) + sep)) throw new Error('Keep state outside the repository');
+  return join(resolved, `${name}.state`);
 }
 
-export function logger(dir, file = 'log.jsonl') {
-  const p = path.join(dir, file);
-  fs.writeFileSync(p, '');
-  return (event, data = {}) => {
-    const line = { ts: new Date().toISOString(), env: ENV_LABEL, event, ...data };
-    fs.appendFileSync(p, JSON.stringify(line) + '\n');
-    console.log(`${line.ts}  ${event}`, Object.keys(data).length ? JSON.stringify(data) : '');
+export function walletRegistry() {
+  const denylist = (process.env.WALLET_DENYLIST || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (process.env.BUYER_ADDRESS) denylist.push(process.env.BUYER_ADDRESS);
+  return createWalletRegistry({ stateFile: stateFile('wallets'), denylist });
+}
+
+export function readOrders(name, cases) {
+  const rows = JSON.parse(required(name));
+  if (!Array.isArray(rows) || !rows.length) throw new Error('Expected a non-empty order array');
+  const used = new Set();
+  return rows.map(({ order_id, amount, scenario, ...extra }) => {
+    if (typeof order_id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(order_id) ||
+        used.has(order_id.toLowerCase()) || !cases.includes(scenario) || Object.keys(extra).length) {
+      throw new Error('Invalid or repeated order');
+    }
+    used.add(order_id.toLowerCase());
+    const value = stroops(amount);
+    if (value < 25n) throw new Error('Both payments must be positive');
+    return { order_id: order_id.toLowerCase(), amount: value, scenario };
+  });
+}
+
+function metadata(environment) {
+  const operator = required('PROOF_OPERATOR');
+  if (!/^[a-z][a-z0-9_.-]{0,31}$/i.test(operator) || /^sk-/i.test(operator)) throw new Error('Use an operator alias');
+  const git = (...args) => execFileSync('git', ['--no-pager', '--no-optional-locks', ...args], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  return {
+    environment, ...(environment === SANDBOX && { delivery: 'SIMULATED' }),
+    utc: new Date().toISOString(), commit: git('rev-parse', 'HEAD'),
+    dirty: Boolean(git('status', '--porcelain')), operator,
   };
 }
 
-// Amounts as integer stroops (7 dp) so comparisons are exact.
-export function toStroops(a) {
-  const [i, f = ''] = String(a).split('.');
-  return BigInt(i) * 10_000_000n + BigInt((f + '0000000').slice(0, 7));
-}
-export function fromStroops(s) {
-  const neg = s < 0n; const v = neg ? -s : s;
-  return `${neg ? '-' : ''}${v / 10_000_000n}.${(v % 10_000_000n).toString().padStart(7, '0')}`;
-}
-
-export async function fund(kp) {
-  const r = await fetch(`${FRIENDBOT}?addr=${encodeURIComponent(kp.publicKey())}`);
-  if (!r.ok && r.status !== 400) throw new Error(`friendbot ${r.status}`);
-}
-
-export async function submit(source, ops, memo, timeoutSec = 60) {
-  const acct = await server.loadAccount(source.publicKey());
-  let b = new TransactionBuilder(acct, { fee: BASE_FEE, networkPassphrase: PASSPHRASE });
-  for (const op of ops) b = b.addOperation(op);
-  if (memo) b = b.addMemo(memo);
-  const tx = b.setTimeout(timeoutSec).build();
-  tx.sign(source);
-  const res = await server.submitTransaction(tx);
-  return res.hash;
-}
-
-// Test asset: by default a self-issued "USDC" on Testnet, labelled as such everywhere.
-// Set ASSET_ISSUER (+ BUYER_SECRET holding that asset) to use Circle's Testnet USDC instead.
-export async function setupAsset(log) {
-  if (process.env.ASSET_ISSUER) {
-    return { asset: new Asset(process.env.ASSET_CODE || 'USDC', process.env.ASSET_ISSUER), issuer: null,
-             label: `${process.env.ASSET_CODE || 'USDC'} (issuer ${process.env.ASSET_ISSUER})` };
+// Only explicit public fields go into a run. Never log exceptions, response
+// bodies, signed envelopes, request headers, operator paths or merchant IDs.
+export async function runProof(name, environment, work) {
+  let report;
+  try {
+    report = { ...metadata(environment), name, stage: 'inputs', results: [] };
+    report.pass = await work(report) === true;
+  } catch {
+    if (!report) {
+      console.error(`[${environment}] ${name}: supply PROOF_OPERATOR and run from a Git checkout`);
+      process.exitCode = 1;
+      return;
+    }
+    report.pass = false;
   }
-  const issuer = Keypair.random();
-  await fund(issuer);
-  const asset = new Asset('USDC', issuer.publicKey());
-  log('asset_created', { code: 'USDC', issuer: issuer.publicKey(), note: 'TEST-ISSUED on Testnet; stands in for Circle USDC' });
-  return { asset, issuer, label: `USDC TEST-ISSUED by ${issuer.publicKey()} (not Circle)` };
+  try {
+    const dir = join(output, name);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const filename = `${report.utc.replaceAll(':', '-')}-${randomUUID()}.json`;
+    const body = JSON.stringify(report, (key, v) => typeof v === 'bigint' ? String(v) : v, 2);
+    writeFileSync(join(dir, filename), body + '\n', { flag: 'wx', mode: 0o600 });
+    const label = environment === SANDBOX ? `${environment} SIMULATED` : environment;
+    console.log(`[${label}] ${name}: ${report.pass ? 'PASS' : 'FAIL'} (${report.stage}) output/${name}/${filename}`);
+    if (!report.pass) process.exitCode = 1;
+  } catch {
+    process.exitCode = 1;
+    console.error(`[${environment}] ${name}: failed to write private output`);
+  }
 }
-
-export async function trustAndFund(kp, asset, issuer, amount) {
-  await submit(kp, [Operation.changeTrust({ asset })]);
-  if (issuer && amount) await submit(issuer, [Operation.payment({ destination: kp.publicKey(), asset, amount })]);
-}
-
-export const today = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');

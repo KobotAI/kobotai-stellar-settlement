@@ -3,7 +3,8 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "workspaces": ["packages/*"],
+  "workspaces": ["packages/*", "proof-kit"],
   "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test packages/*/test/*.test.mjs" }
+
+  "scripts": { "test": "node --test packages/*/test/*.test.mjs proof-kit/test/*.test.mjs" }
 }
