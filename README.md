@@ -2,27 +2,29 @@
 
 Open-source (Apache-2.0) components that let informal merchants be paid in US dollars and USDC, settled on Stellar. Funded by the Stellar Community Fund, SCF #46 (Integration Track).
 
-> Status: Tranche #1 — Stellar **Testnet** and Bridge **sandbox** only. Nothing here touches Mainnet or real funds yet.
+> Status: Stellar **Testnet** and Bridge **sandbox** only. Nothing here touches Mainnet or real funds.
 
 ## What it does
 
 Buyers pay a KobotAI merchant in one of two ways:
 
-- **Direct USDC on Stellar** (Path A): the buyer pays USDC to KobotAI's settlement account with the order's memo.
-- **US dollars through Bridge** (Path B): the buyer pays into the merchant's Bridge USD virtual account; Bridge delivers USDC on Stellar (`payment_rail: "stellar"`, with a `blockchain_memo`).
+- **Direct USDC on Stellar** (Path A): the buyer signs one transaction with two payments, 96% to the merchant's own wallet and a 4% commission to KobotAI's fee account, with the payment intent as the memo.
+- **US dollars through Bridge** (Path B): the buyer pays into the merchant's Bridge USD virtual account; Bridge delivers USDC on Stellar (`payment_rail: "stellar"`, with a `blockchain_memo`) to the merchant's wallet and withholds the 4% as a developer fee.
 
-Each payment is matched to an order, credited to the merchant's USDC sub-ledger, and the merchant withdraws on-chain to a wallet they control.
+Merchants hold their own self-custodial wallets. KobotAI never holds merchant funds: there is no pooled settlement account, no merchant balance and no withdrawal step. Each payment is matched to an order and recorded in a double-entry journal of receipts.
 
 ## Packages
 
-| Package | Tranche #1 deliverable | Responsibility |
-| --- | --- | --- |
-| `packages/payment-intents` | 1.1 | Creates payment intents with memo instructions and Bridge references |
-| `packages/horizon-detector` | 1.2 | Watches Horizon, attributes payments to intents by memo (funded / underpaid / overpaid / manual review) |
-| `packages/bridge-adapter` | 1.3 | Bridge customers, USD virtual accounts, Stellar-destination transfers, signed webhooks, idempotency keys |
-| `packages/withdrawals` | 1.4 | Merchant USDC sub-ledger withdrawals with allowlisting, cooling-off, limits, kill switch |
-| `packages/ledger` | 1.5 | Double-entry ledger; trial balance must equal zero |
-| `proof-kit/` | 1.6 | Scripts that generate the T01–T04 evidence on Testnet / sandbox |
+| Package | Responsibility |
+| --- | --- |
+| `packages/payment-intents` | Creates payment intents and, for direct payments, the unsigned two-payment transaction the buyer signs |
+| `packages/horizon-detector` | Watches Horizon and attributes payments to intents by memo (settled / underpaid / overpaid / manual review) |
+| `packages/bridge-adapter` | Bridge sandbox customers, USD virtual accounts, Stellar-destination transfers, signed webhooks, idempotency keys |
+| `packages/ledger` | Double-entry journal and reconciliation; the trial balance must equal zero |
+| `lib/` | Shared amounts (integer stroops), the state store, and the pinned Testnet and sandbox endpoints |
+| `proof-kit/` | Scripts that generate the T01–T04 evidence on Testnet / sandbox |
+
+Merchant wallet registration is a separate package and is not in this repository yet. The packages above take a `registry` object with `getActiveWallet(merchant_id)`.
 
 ## Getting started
 
@@ -31,13 +33,13 @@ npm install
 npm test
 ```
 
-Node 20+. Every package uses `node:test`; CI runs on each push (`.github/workflows/ci.yml`).
+Node 20+. Every package uses `node:test`; CI runs on Node 20 and 22 for each push and pull request (`.github/workflows/ci.yml`). Copy `.env.example` to `.env` for local runs.
 
 ## Safety rules
 
-- Testnet and sandbox only until Tranche #2. Scripts refuse Mainnet Horizon URLs and non-sandbox Bridge URLs.
+- Testnet and sandbox only. The code pins the Testnet Horizon host, network passphrase and USDC issuer, and the Bridge sandbox URL, and rejects Bridge keys that do not start with `sk-test`.
 - Secrets come from environment variables, never from files in this repository.
-- Settlement-account keys are 2-of-3 multisig and never stored in code, CI or logs.
+- The services need no signing keys: buyers sign their own payments, and merchants control their own wallets.
 
 ## Licence
 
