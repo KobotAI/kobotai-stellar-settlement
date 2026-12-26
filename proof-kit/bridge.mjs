@@ -91,6 +91,44 @@ export async function virtualAccountPayments(ctx, orders, report) {
   return orders.length > 0 && report.webhook === 'PASS';
 }
 
+// Each delivery is matched by the intent ID in its Stellar memo, so equal amounts are allowed.
+export async function memoDeliveries(ctx, orders, report, { polls = 30, waitMs = 2000 } = {}) {
+  const merchant_id = ctx.merchant_id;
+  const customer_id = required('BRIDGE_CUSTOMER_ID');
+  const adapter = ctx.bridge();
+  adapter.retryPending();
+  for (const order of orders) {
+    report.stage = 'sandbox transfer with the intent ID as memo';
+    const intent = await ctx.issue(order);
+    const row = { intent_id: intent.id, delivery: 'SIMULATED' };
+    report.results.push(row);
+    const seen = () => adapter.listEvents().filter(event => event.intent_id === intent.id);
+    if (!seen().some(event => event.type === 'payment_processed')) {
+      await adapter.createTransfer({ merchant_id, customer_id, intent_id: intent.id });
+    }
+    report.stage = 'sandbox transfer states and memo match';
+    let final;
+    for (let poll = 0; poll < polls && !final; poll++) {
+      if (poll) await sleep(waitMs);
+      const transfer = await adapter.fetchTransfer({ intent_id: intent.id });
+      row.transfer = redact(transfer);
+      const outcome = adapter.processTransfer(transfer);
+      row.status = outcome.status;
+      if (outcome.status === 'MANUAL_REVIEW') { row.reason = outcome.reason; break; }
+      if (['refunded', 'refund_failed', 'error', 'canceled'].includes(transfer.state)) break;
+      final = seen().find(event => event.type === 'payment_processed');
+    }
+    // Polling can miss a short-lived state. List only what was observed.
+    row.states_observed = seen().map(event => event.type);
+    row.matched_by = final?.matched_by ?? null;
+    row.pass = final?.status === 'MATCHED' && final.matched_by === 'blockchain_memo' &&
+      row.transfer.destination?.blockchain_memo === intent.id && final.fee_amount === intent.fee_amount &&
+      final.merchant_amount + final.bridge_fee === intent.merchant_amount;
+    if (!row.pass) return false;
+  }
+  return orders.length > 0;
+}
+
 export async function retryTransfer(ctx, orders, scenario, report) {
   const merchant_id = ctx.merchant_id;
   for (const order of orders) {

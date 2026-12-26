@@ -35,7 +35,15 @@ Use synthetic sandbox data. `type` defaults to `individual`; `business` and opti
 
 `amount` is integer stroops (`bigint` or digit string), exactly representable in USD cents. Use a distinct `request_id` per simulation and reuse it on retry. History may lag: poll again as necessary. `fetchHistory` accepts `deposit_id` and `starting_after` (last activity ID of the previous page). When paging, collect rows before processing so the oldest deposits are seen first.
 
-**Alternative, not a follow-up to a VA deposit:** `await bridge.createTransfer({ merchant_id, customer_id, intent_id, blockchain_memo })` reserves an open Bridge intent and sends its fixed gross and `developer_fee` as USD strings. The memo is optional. Non-cent fees are rejected, never rounded. Reuse the same parameters for retries. Requests time out after 10 seconds per attempt, with up to two transient retries. Every POST reuses an operation-specific key and body; [Bridge's idempotency window](https://apidocs.bridge.xyz/api-reference/introduction/idempotence.md) is 24 hours. Reconcile unresolved writes rather than minting new IDs.
+**Alternative, not a follow-up to a VA deposit:** `await bridge.createTransfer({ merchant_id, customer_id, intent_id })` reserves an open Bridge intent and sends its fixed gross and `developer_fee` as USD strings. The intent ID is always the `blockchain_memo`, because that memo matches the delivery (see Transfers). Non-cent fees are rejected, never rounded. Reuse the same parameters for retries. Requests time out after 10 seconds per attempt, with up to two transient retries. Every POST reuses an operation-specific key and body; [Bridge's idempotency window](https://apidocs.bridge.xyz/api-reference/introduction/idempotence.md) is 24 hours. Reconcile unresolved writes rather than minting new IDs.
+
+## Transfers: matched by memo
+
+- `await bridge.fetchTransfer({ intent_id })` reads the reserved transfer. `processTransfer(transfer)` takes that trusted result; signed `transfer` webhooks go through `handleWebhook`.
+- The `blockchain_memo` alone selects the intent, never the amount. Two open intents for the same amount stay distinct. The transfer ID, `client_reference_id`, customer, wallet, gross and developer fee must then agree. A missing, unknown or wrong memo goes to `MANUAL_REVIEW` with no ledger effect.
+- `funds_received` or any later forward state posts the deposit leg. `payment_processed` with a complete receipt posts the delivery. `returned`, `undeliverable` and `refund_in_flight` are observations; `refunded`, `refund_failed` and `error` close the transfer. A transfer has no deposit ID, so the ledger uses the transfer ID in its place.
+- Bridge can also send `transfer` events for a virtual account deposit. Those carry the account's fixed memo and are ignored, because the account's own activity already covers them.
+- Virtual account activity doesn't report a memo, so those deposits are still matched by merchant and gross.
 
 ## Activity (synchronous)
 

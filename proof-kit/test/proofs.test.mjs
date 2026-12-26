@@ -9,7 +9,7 @@ import { BRIDGE_BASE_URL, HORIZON_URL, NETWORK_PASSPHRASE, USDC_ISSUER } from '.
 import { readOrders } from '../lib.mjs';
 import { reconciliation, services } from '../services.mjs';
 import { directPayments, isTwoOfThree } from '../direct.mjs';
-import { virtualAccountPayments, retryTransfer } from '../bridge.mjs';
+import { memoDeliveries, virtualAccountPayments, retryTransfer } from '../bridge.mjs';
 import { redact } from '../t02-redact.mjs';
 
 const order = (scenario, amount = 10_000_000n) => ({ order_id: randomUUID(), amount, scenario });
@@ -172,6 +172,47 @@ test('Bridge duplicate and interrupted POST tools prove identity without a secon
   assert.equal(ctx.ledger.entries.length, 0);
 });
 
+test('memo deliveries match equal amounts by intent ID; an unfunded or altered transfer cannot pass', async t => {
+  const remote = new Map();
+  let advance = true, alter = row => row;
+  const next = { awaiting_funds: 'funds_received', funds_received: 'payment_submitted', payment_submitted: 'payment_processed' };
+  const ctx = await setup(t, (url, options) => {
+    if (options.method === 'POST') {
+      const row = { id: randomUUID(), state: 'awaiting_funds', currency: 'usd', ...JSON.parse(options.body) };
+      remote.set(row.id, row);
+      return Response.json(row);
+    }
+    const row = remote.get(url.pathname.split('/').at(-1));
+    if (advance) row.state = next[row.state] ?? row.state;
+    if (row.state === 'payment_processed') row.receipt = { initial_amount: '10.0', developer_fee: '0.4', exchange_fee: '0.0', final_amount: '9.6' };
+    return Response.json(alter({ ...row, updated_at: new Date().toISOString() }));
+  });
+  const run = async orders => {
+    const report = { results: [] };
+    return [await memoDeliveries(ctx, orders, report, { polls: 5, waitMs: 1 }), report.results];
+  };
+  const orders = Array.from({ length: 5 }, () => order('transfer', 100_000_000n));
+  const [pass, rows] = await run(orders);
+  assert.equal(pass, true);
+  assert.equal(rows.length, 5);
+  for (const row of rows) {
+    assert.deepEqual(row.states_observed, ['funds_received', 'payment_submitted', 'payment_processed']);
+    assert.equal(row.transfer.destination.blockchain_memo, row.intent_id);
+  }
+  assert.ok(reconciliation(ctx).pass);
+  assert.equal(ctx.ledger.entries.length, 10);
+  assert.equal((await run(orders))[0], true);
+  assert.equal(remote.size, 5);
+  advance = false;
+  assert.equal((await run([order('transfer', 100_000_000n)]))[0], false);
+  advance = true;
+  alter = row => ({ ...row, destination: { ...row.destination, blockchain_memo: 'BRIDGE' } });
+  const [altered, [bad]] = await run([order('transfer', 100_000_000n)]);
+  assert.equal(altered, false);
+  assert.equal(bad.status, 'MANUAL_REVIEW');
+  assert.equal(ctx.ledger.entries.length, 10);
+});
+
 test('orders have no default identifiers; unknown fields, floating amounts and duplicates fail', t => {
   const valid = { ...order('exact'), amount: '100' };
   for (const list of [[], [valid, valid], [{ ...valid, address: 'other' }], [{ ...valid, amount: 100 }], [{ ...valid, scenario: 'other' }]]) {
@@ -185,7 +226,8 @@ test('redaction allowlists protocol data and drops personal, bank, secret and fr
   const id = randomUUID();
   const safe = redact({ data: [{ id, signature: 'hidden', customer_id: '1234567890', phone: 1234,
     receipt: { developer_fee: '0.40', url: 'hidden', sender_name: 'hidden' },
-    destination: { address, currency: 'usdc', blockchain_memo: 'hidden' },
+    destination: { address, currency: 'usdc', blockchain_memo: 'hidden' }, transfer: { blockchain_memo: 'PI-20261226-0000' },
     account: { name: 'hidden', email: 'hidden', routing_number: 123 }, extra: ['hidden'] }] });
-  assert.deepEqual(safe, { data: [{ id, receipt: { developer_fee: '0.40' }, destination: { address, currency: 'usdc' } }] });
+  assert.deepEqual(safe, { data: [{ id, receipt: { developer_fee: '0.40' }, destination: { address, currency: 'usdc' },
+    transfer: { blockchain_memo: 'PI-20261226-0000' } }] });
 });

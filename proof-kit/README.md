@@ -17,6 +17,7 @@ For each command, set the named variable to a JSON array of objects. Each object
 | --- | --- | --- |
 | `t01` | `T01_ORDERS` | `exact` sends the original split. `under` or `over` changes only the merchant leg by one stroop. `no_memo` deliberately omits the memo. Every case submits a Testnet payment and checks Horizon. |
 | `t02` | `T02_ORDERS` | `bridge` uses a USD virtual account, simulates deposits, reads history through `payment_processed`, checks actual fees, then verifies a signed webhook. Use different gross amounts representable in USD cents. |
+| `t02:memo` | `T02_MEMO_ORDERS` | `transfer` creates one fixed-fee transfer per order with the intent ID as its Stellar memo, reads it through `payment_processed` and requires the memo to match. Equal amounts are allowed. |
 | `t03` | `T03_ORDERS` | `direct` submits the same signed envelope concurrently and once more; `bridge` repeats a fixed-fee transfer request. |
 | `t04` | `T04_ORDERS` | `direct` or `bridge` deliberately drops the first successful response at the client. Checks the Horizon hash lookup or the stable Bridge key and returned object ID. This is fault injection, not a claim of a provider outage. |
 | `t07` | Existing stores | Read the entire intent and journal state without posting. Pending writes, missing matches, amount or route discrepancies, orphan legs and unresolved review items fail the command. |
@@ -25,7 +26,7 @@ For `t03` and `t04`, only the explicitly selected paths run. Each produces a sep
 
 ## Bridge inputs
 
-Use `BRIDGE_API_KEY` from the sandbox and an existing `BRIDGE_CUSTOMER_ID`. For `t02` only, you can instead supply synthetic `BRIDGE_KYC_NAME` and `BRIDGE_KYC_EMAIL` to request a hosted link and simulate approval. If the link doesn't yet have a customer, complete sandbox onboarding before retrying. Fixed transfers require a gross and 4% fee exactly representable in USD cents. A sandbox delivery is **SIMULATED**, not a Testnet transaction.
+Use `BRIDGE_API_KEY` from the sandbox and an existing `BRIDGE_CUSTOMER_ID`. For `t02` only, you can instead supply synthetic `BRIDGE_KYC_NAME` and `BRIDGE_KYC_EMAIL` to request a hosted link and simulate approval. If the link doesn't yet have a customer, complete sandbox onboarding before retrying. Fixed transfers require a gross and 4% fee exactly representable in USD cents. A sandbox delivery is **SIMULATED**, not a Testnet transaction. `t02:memo` waits about a minute per order for the transfer to finish. Bridge's documentation doesn't say how a sandbox transfer gets funded, so confirm that with one order first. If it stays in `awaiting_funds`, the run fails and posts nothing.
 
 For webhook verification, set `BRIDGE_WEBHOOK_PUBLIC_KEY` to the endpoint's RSA public PEM and `BRIDGE_WEBHOOK_CAPTURE` to a private file outside the checkout containing `headers` and the exact raw HTTP `body` string. Use a fresh delivery from this virtual account (within ten minutes). The tool checks the signature, duplicate delivery and a modified body locally; it never forwards captures. If no webhook arrives, the run reports `NOT_RUN` and cannot pass. Rerun with the same orders and state when a signed delivery is available. `t02:redact -- <directory>` extracts only known protocol fields from local JSON captures; review the result before sharing it.
 

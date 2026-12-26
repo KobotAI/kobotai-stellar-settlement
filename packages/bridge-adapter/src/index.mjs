@@ -173,7 +173,8 @@ export function createBridgeAdapter({
     return { ...page, ...simulation };
   }
 
-  async function createTransfer({ merchant_id, customer_id, intent_id, blockchain_memo, ...extra }) {
+  // The intent ID is the Stellar memo, and that memo is what matches the delivery back to its intent.
+  async function createTransfer({ merchant_id, customer_id, intent_id, ...extra }) {
     noOverrides(extra);
     const key = idempotencyKey(intent_id);
     const address = await activeWallet(merchant_id);
@@ -185,7 +186,7 @@ export function createBridgeAdapter({
       amount: usd(intent.amount), developer_fee: usd(intent.fee_amount),
       source: { payment_rail: 'ach_push', currency: 'usd' },
       destination: { payment_rail: 'stellar', currency: 'usdc', to_address: address,
-        blockchain_memo: memo(blockchain_memo ?? (intent_id.length <= 28 ? intent_id : 'BRIDGE')) },
+        blockchain_memo: memo(intent_id) },
     };
     // Reserve before POST: even a lost response must not allow a VA claim or a changed retry.
     const fingerprint = createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -194,18 +195,31 @@ export function createBridgeAdapter({
       if (account && account.customer_id !== customer_id) throw new Error('Customer mismatch');
       const claim = draft.claims.get(intent_id);
       if (claim && claim.fingerprint !== fingerprint) throw new Error('Intent already claimed or transfer changed');
-      draft.claims.set(intent_id, { fingerprint });
+      draft.claims.set(intent_id, { ...claim, fingerprint, customer_id });
     });
     const transfer = await request('POST', '/transfers', body, key);
     identifier(transfer.id);
     if ((transfer.on_behalf_of != null && transfer.on_behalf_of !== customer_id) ||
         !correctRoute(transfer, { address, ...body.destination })) throw new Error('Unexpected transfer destination');
+    store.update(draft => {
+      const claim = draft.claims.get(intent_id);
+      if (claim.transfer_id && claim.transfer_id !== transfer.id) throw new Error('Bridge returned a second transfer');
+      claim.transfer_id = transfer.id;
+    });
+    return { ...transfer, ...simulation };
+  }
+
+  async function fetchTransfer({ intent_id }) {
+    const id = store.read().claims.get(intent_id)?.transfer_id;
+    if (!id) throw new Error('Unknown transfer');
+    const transfer = await request('GET', `/transfers/${identifier(id)}`);
+    if (transfer.id !== id) throw new Error('Bridge returned another transfer');
     return { ...transfer, ...simulation };
   }
 
   return {
     createKycLink, simulateKycApproval, createVirtualAccount, syncVirtualAccount, watchVirtualAccounts,
-    simulateDeposit, fetchHistory, createTransfer,
+    simulateDeposit, fetchHistory, createTransfer, fetchTransfer,
     ...activityProcessor({ store, intents, ledger, feeAccount, webhookPublicKey, now }),
   };
 }

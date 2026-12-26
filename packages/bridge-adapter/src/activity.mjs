@@ -160,6 +160,111 @@ function attribute(state, row, event, { intents, now, feeAccount }) {
   return { ...event, ...details, intent_id: intent.id, status: 'MATCHED' };
 }
 
+// Money moves forward through these transfer states. Anything not listed is recorded without effect.
+const transferStates = ['funds_received', 'payment_submitted', 'payment_validated', 'payment_processed'];
+const waiting = new Set(['awaiting_funds', 'funds_scheduled', 'in_review']);
+// `returned` and `undeliverable` mean that Bridge still holds the funds, unlike a VA `returned` activity.
+const returning = new Set(['returned', 'undeliverable', 'refund_in_flight', 'missing_return_policy']);
+const closing = { refunded: 'refunded', refund_failed: 'error', error: 'error' };
+
+function transferCurrencies(row) {
+  const receipt = row.receipt ?? {};
+  return [row.currency, row.source?.currency, receipt.initial_amount_currency, receipt.developer_fee_currency,
+    receipt.exchange_fee_currency].every(code => code == null || code === 'usd') &&
+    (receipt.gas_fee_currency == null || ['usd', 'usdc'].includes(receipt.gas_fee_currency)) &&
+    (receipt.final_amount_currency == null || receipt.final_amount_currency === 'usdc');
+}
+
+// createTransfer sends the intent ID as the Stellar memo. Only that memo selects the intent;
+// the reserved transfer, customer, wallet and amounts must then agree with it.
+function attributeTransfer(state, row, event, { intents, now, feeAccount }) {
+  const { id, state: status } = row;
+  const memo = row.destination?.blockchain_memo || null;
+  const reference = row.client_reference_id ?? null;
+  const named = intents.list().find(intent => intent.id === memo);
+  const reserved = [...state.claims.values()].some(claim => claim.transfer_id === id);
+  // A virtual account deposit can produce its own transfer. Its activity already accounts for it.
+  if (state.transfers.has(id) && state.transfers.get(id) !== id) return { ...event, status: 'IGNORED' };
+  if (!state.deposits.has(id) && !reserved && !named && reference == null) return { ...event, status: 'IGNORED' };
+
+  const transfer = state.deposits.get(id) ?? { seen: new Set() };
+  state.deposits.set(id, transfer);
+  function review(reason) {
+    transfer.review = reason;
+    return { ...event, status: 'MANUAL_REVIEW', reason };
+  }
+
+  if (transfer.review) return review(transfer.review);
+  if (!memo) return review('MISSING_MEMO');
+  const intent = transfer.intent ?? named;
+  if (!intent) return review('NO_INTENT');
+  if (intent.id !== memo || (reference != null && reference !== memo)) return review('MEMO_MISMATCH');
+  const claim = state.claims.get(memo);
+  // Without a stored ID, the response to our request was lost. The reference must then name the intent too.
+  if (!claim?.fingerprint || (claim.transfer_id ? claim.transfer_id !== id : reference !== memo)) return review('TRANSFER_MISMATCH');
+  if (claim.customer_id !== row.on_behalf_of) return review('ACCOUNT_MISMATCH');
+  const dest = row.destination;
+  if (dest.to_address !== intent.merchant_wallet || dest.to_address.toUpperCase() === feeAccount.trim().toUpperCase() ||
+      dest.payment_rail !== 'stellar' || dest.currency !== 'usdc' || dest.bridge_wallet_id || dest.external_account_id) {
+    return review('DESTINATION_MISMATCH');
+  }
+  if (!validSplit(intent)) return review('INVALID_SPLIT');
+  try {
+    if (!transferCurrencies(row) || reported(row.amount) !== intent.amount ||
+        reported(row.developer_fee) !== intent.fee_amount) return review('INVALID_AMOUNTS');
+  } catch { return review('INVALID_AMOUNTS'); }
+
+  Object.assign(event, { intent_id: intent.id, merchant_id: intent.merchant_id, amount: intent.amount,
+    blockchain_memo: memo, matched_by: 'blockchain_memo' });
+  if (transfer.seen.has(status)) return { ...event, status: 'DUPLICATE' };
+  const step = transferStates.indexOf(status);
+  const closed = closing[status];
+  if (step < 0 && !closed && !returning.has(status)) {
+    transfer.seen.add(status);
+    return { ...event, status: waiting.has(status) ? 'MATCHED' : 'IGNORED' };
+  }
+  // Webhooks can arrive late. A transfer never moves back, so an earlier step adds nothing.
+  if (step >= 0 && step < (transfer.step ?? -1)) {
+    transfer.seen.add(status);
+    return { ...event, status: 'MATCHED', late: true };
+  }
+  if (transfer.terminal || (transfer.returning && step >= 0)) return review('CONFLICTING_STATE');
+
+  const time = now();
+  const occurred = Date.parse(row.updated_at ?? row.created_at);
+  if (step < 0) {
+    if (!(occurred <= time)) return review('INVALID_RETURN_TIME');
+  } else if (!inWindow(intent, occurred) || !inWindow(intent, time) || (!transfer.intent && !isOpen(intent, time))) {
+    return review('OUTSIDE_INTENT_WINDOW');
+  }
+  let amounts = { amount: intent.amount };
+  if (status === 'payment_processed') {
+    try {
+      amounts = readAmounts({ type: status, receipt: row.receipt, developer_fee_amount: row.developer_fee }, intent.amount);
+    } catch { return review('INVALID_AMOUNTS'); }
+  }
+
+  claim.transfer_id = id;
+  state.transfers.set(id, id);
+  transfer.intent ??= structuredClone(intent);
+  transfer.seen.add(status);
+  // The ledger keys Bridge postings by deposit. A transfer has none, so its own ID takes that place.
+  const details = { ...amounts, deposit_id: id, bridge_transfer_id: id, merchant_wallet: intent.merchant_wallet };
+  function queue(type, facts) {
+    const effect = { type, ...facts, confirmed: true, environment: simulation.environment, simulated: true };
+    state.pending.set(`${id}:${type}`, { intent: transfer.intent, effect });
+  }
+  if (step >= 0) {
+    // Any later step proves receipt, so polling that misses funds_received still posts both legs.
+    if (transfer.step == null) queue('funds_received', { ...details, amount: intent.amount });
+    transfer.step = step;
+    if (status === 'payment_processed') queue('payment_processed', details);
+  } else if (closed && transfer.step != null) queue(closed, details);
+  transfer.returning ||= returning.has(status);
+  transfer.terminal = Boolean(closed) || status === 'payment_processed';
+  return { ...event, ...details, status: 'MATCHED' };
+}
+
 export function activityProcessor(options) {
   const { store, ledger, webhookPublicKey, now } = options;
 
@@ -171,12 +276,20 @@ export function activityProcessor(options) {
     }
   }
 
-  function ingest(row, event_id = null) {
+  function once(event_id, work) {
     const outcome = store.update(state => {
       if (event_id) {
         if (state.webhooks.has(event_id)) return { ...simulation, status: 'DUPLICATE' };
         state.webhooks.add(event_id);
       }
+      return work(state);
+    });
+    retryPending();
+    return outcome;
+  }
+
+  function ingest(row, event_id = null) {
+    return once(event_id, state => {
       if (!row) return { ...simulation, status: 'IGNORED' };
       const activity_id = identifier(row.id);
       const type = identifier(row.type);
@@ -188,15 +301,36 @@ export function activityProcessor(options) {
       state.events.set(key, result);
       return result;
     });
-    retryPending();
-    return outcome;
+  }
+
+  function ingestTransfer(row, event_id = null) {
+    return once(event_id, state => {
+      const bridge_transfer_id = identifier(row.id);
+      const type = identifier(row.state);
+      const key = JSON.stringify(['transfer', bridge_transfer_id, type]);
+      if (state.events.has(key)) return { ...simulation, status: 'DUPLICATE' };
+      const event = { ...simulation, event_id, type, bridge_transfer_id, deposit_id: null };
+      const result = attributeTransfer(state, row, event, options);
+      // A transfer that isn't ours leaves no observation, so another product's traffic can't fill the store.
+      if (result.status !== 'IGNORED' || result.intent_id) state.events.set(key, result);
+      return result;
+    });
   }
 
   function handleWebhook(rawBody, signature) {
     const envelope = readWebhook(rawBody, signature, webhookPublicKey, now());
     const event_id = identifier(envelope.event_id);
-    if (envelope.event_category !== 'virtual_account.activity') return ingest(null, event_id);
     const row = envelope.event_object;
+    if (envelope.event_category === 'transfer') {
+      if (!row || (envelope.api_version != null && envelope.api_version !== 'v0') ||
+          (envelope.event_object_id != null && envelope.event_object_id !== row.id) ||
+          (envelope.event_object_status != null && envelope.event_object_status !== row.state) ||
+          (envelope.event_type && !['transfer.created', 'transfer.updated', 'transfer.updated.status_transitioned'].includes(envelope.event_type))) {
+        throw new Error('Invalid Bridge transfer envelope');
+      }
+      return ingestTransfer(row, event_id);
+    }
+    if (envelope.event_category !== 'virtual_account.activity') return ingest(null, event_id);
     if (!row || (envelope.api_version != null && envelope.api_version !== 'v0') ||
         (envelope.event_object_id != null && envelope.event_object_id !== row.id) ||
         (envelope.event_type && !['virtual_account.activity.created', 'virtual_account.activity.updated'].includes(envelope.event_type))) {
@@ -212,6 +346,7 @@ export function activityProcessor(options) {
       stages.indexOf(stage(a.type)) - stages.indexOf(stage(b.type))).map(row => ingest(row));
   }
 
-  return { handleWebhook, processHistory, processActivity: row => ingest(row), retryPending,
+  return { handleWebhook, processHistory, processActivity: row => ingest(row),
+    processTransfer: row => ingestTransfer(row), retryPending,
     pendingCount: () => store.read().pending.size, listEvents: () => [...store.read().events.values()] };
 }
