@@ -2,6 +2,10 @@
 
 Install from the repository root (`npm install`, Node 20+). Run `npm run <script> --workspace proof-kit` or use `./proof-kit/run-proofs.ps1 -Proof t01` in PowerShell. Without arguments, PowerShell runs `t01`, `t02`, `t03`, `t04`, `t07` in sequence and stops on a nonzero exit. **These commands contact Stellar TESTNET or BRIDGE-SANDBOX.** Only `npm test` is offline.
 
+## Guided Bridge run
+
+`node proof-kit/sandbox.mjs init` creates one private settings file in `kobot-bridge` in your home folder, outside the repository, with generated order IDs and a wallet challenge key. Fill in the three blanks at its top. Then run `customer`, `capture` (leave it open), `webhook <https address>`, `wallet`, `memo`, `t02`, `t07`, `t03` and `t04` with the same command. Run `t07` before `t03` and `t04`, because those leave transfers open on purpose. Each proof prints a short table without wallet addresses or keys. Needs Node 20.12 or later. `webhook` adds a new sandbox endpoint and changes no existing one.
+
 ## Prepare the accounts
 
 1. Supply process variables securely. `.env.example` lists names only; scripts don't read credentials from files in this repository. Set `PROOF_OPERATOR` to a short non-personal operator alias and `SETTLEMENT_STATE_DIR` to an existing private absolute directory outside the repository. Run one process at a time. Keep this directory across retries. Don't share it or reuse it across unrelated installations.
