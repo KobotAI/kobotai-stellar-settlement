@@ -1,5 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fromStroops } from '../../../lib/amounts.mjs';
 import { BRIDGE_BASE_URL } from '../../../lib/testnet.mjs';
 
 export const SANDBOX = BRIDGE_BASE_URL;
@@ -19,6 +20,34 @@ export function identifier(value) {
 export function idempotencyKey(reference, operation = 'transfer') {
   // A new amount, wallet or attempt must never mint a second key for the same operation.
   return createHash('sha256').update(JSON.stringify(['BRIDGE-SANDBOX', operation, identifier(reference)])).digest('hex');
+}
+
+export function usd(value) {
+  if (value <= 0n || value % 100_000n !== 0n) throw new RangeError('USD amount and fee must be positive whole cents');
+  const [whole, fraction = ''] = fromStroops(value).split('.');
+  return `${whole}.${fraction.padEnd(2, '0').slice(0, 2)}`;
+}
+
+export function memo(value) {
+  if (typeof value !== 'string' || !value || Buffer.byteLength(value) > 28) {
+    throw new RangeError('Stellar memo must be 1–28 bytes');
+  }
+  return value;
+}
+
+// The intent ID is the Stellar memo, so the same request can be rebuilt from an intent and a customer.
+export function transferBody(intent, customer_id) {
+  return {
+    client_reference_id: intent.id, on_behalf_of: identifier(customer_id),
+    amount: usd(intent.amount), developer_fee: usd(intent.fee_amount),
+    source: { payment_rail: 'ach_push', currency: 'usd' },
+    destination: { payment_rail: 'stellar', currency: 'usdc', to_address: intent.merchant_wallet,
+      blockchain_memo: memo(intent.id) },
+  };
+}
+
+export function fingerprint(body) {
+  return createHash('sha256').update(JSON.stringify(body)).digest('hex');
 }
 
 function retryAfter(value) {

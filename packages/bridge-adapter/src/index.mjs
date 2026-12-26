@@ -1,23 +1,11 @@
-import { createHash } from 'node:crypto';
-import { fromStroops, stroops } from '../../../lib/amounts.mjs';
+import { stroops } from '../../../lib/amounts.mjs';
 import { openStore } from '../../../lib/store.mjs';
-import { assertSandbox, createClient, idempotencyKey, identifier, SANDBOX, simulation } from './client.mjs';
+import {
+  assertSandbox, createClient, fingerprint, idempotencyKey, identifier, memo, SANDBOX, simulation, transferBody, usd,
+} from './client.mjs';
 import { activityProcessor, correctRoute, isOpen, validSplit } from './activity.mjs';
 
 export { assertSandbox, idempotencyKey, SANDBOX };
-
-function usd(value) {
-  if (value <= 0n || value % 100_000n !== 0n) throw new RangeError('USD amount and fee must be positive whole cents');
-  const [whole, fraction = ''] = fromStroops(value).split('.');
-  return `${whole}.${fraction.padEnd(2, '0').slice(0, 2)}`;
-}
-
-function memo(value) {
-  if (typeof value !== 'string' || !value || Buffer.byteLength(value) > 28) {
-    throw new RangeError('Stellar memo must be 1–28 bytes');
-  }
-  return value;
-}
 
 function accountPath({ customer_id, id }) {
   return `/customers/${identifier(customer_id)}/virtual_accounts/${identifier(id)}`;
@@ -181,21 +169,15 @@ export function createBridgeAdapter({
     const intent = intents.list().find(item => item.id === intent_id);
     if (!intent || !isOpen(intent, now()) || intent.merchant_id !== merchant_id ||
         intent.merchant_wallet !== address || !validSplit(intent)) throw new Error('Invalid open Bridge intent');
-    const body = {
-      client_reference_id: intent_id, on_behalf_of: identifier(customer_id),
-      amount: usd(intent.amount), developer_fee: usd(intent.fee_amount),
-      source: { payment_rail: 'ach_push', currency: 'usd' },
-      destination: { payment_rail: 'stellar', currency: 'usdc', to_address: address,
-        blockchain_memo: memo(intent_id) },
-    };
+    const body = transferBody(intent, customer_id);
     // Reserve before POST: even a lost response must not allow a VA claim or a changed retry.
-    const fingerprint = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    const digest = fingerprint(body);
     store.update(draft => {
       const account = draft.accounts.get(merchant_id);
       if (account && account.customer_id !== customer_id) throw new Error('Customer mismatch');
       const claim = draft.claims.get(intent_id);
-      if (claim && claim.fingerprint !== fingerprint) throw new Error('Intent already claimed or transfer changed');
-      draft.claims.set(intent_id, { ...claim, fingerprint, customer_id });
+      if (claim && claim.fingerprint !== digest) throw new Error('Intent already claimed or transfer changed');
+      draft.claims.set(intent_id, { ...claim, fingerprint: digest });
     });
     const transfer = await request('POST', '/transfers', body, key);
     identifier(transfer.id);

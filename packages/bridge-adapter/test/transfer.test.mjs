@@ -147,6 +147,40 @@ test('a returned transfer is not refunded until Bridge says so; cancellation bef
   assert.equal(ledger.entries.length, 2);
 });
 
+test('cancellation before funding is final; after funding it needs a person', async t => {
+  const { adapter, ledger, transfers: [row, funded] } = await fixture(t, ['PI-20261226-0000', 'PI-20261226-0001']);
+  adapter.processTransfer(at(row, 'canceled'));
+  assert.equal(adapter.processTransfer(at(row, 'payment_processed')).reason, 'CONFLICTING_STATE');
+  assert.equal(ledger.entries.length, 0);
+  adapter.processTransfer(at(funded, 'funds_received'));
+  assert.equal(adapter.processTransfer(at(funded, 'canceled')).reason, 'CONFLICTING_STATE');
+  assert.equal(ledger.entries.length, 1);
+});
+
+test('a refund with no observed funding, or dated before it, goes to review', async t => {
+  for (const early of ['returned', 'refund_in_flight']) {
+    const { adapter, ledger, transfers: [row] } = await fixture(t);
+    adapter.processTransfer(at(row, early));
+    assert.equal(adapter.processTransfer(at(row, 'refunded')).reason, 'MISSING_FUNDS_RECEIVED');
+    assert.equal(ledger.entries.length, 0);
+  }
+  const { adapter, ledger, transfers: [row] } = await fixture(t);
+  adapter.processTransfer(at(row, 'funds_received'));
+  const backdated = at(row, 'refunded', { updated_at: new Date(time - 30_000).toISOString() });
+  assert.equal(adapter.processTransfer(backdated).reason, 'INVALID_RETURN_TIME');
+  assert.equal(ledger.entries.length, 1);
+});
+
+test('a repeated state with changed details is not a duplicate and blocks delivery', async t => {
+  const { adapter, ledger, transfers: [row] } = await fixture(t);
+  assert.equal(adapter.processTransfer(at(row, 'funds_received')).status, 'MATCHED');
+  assert.equal(adapter.processTransfer(at(row, 'funds_received')).status, 'DUPLICATE');
+  assert.equal(adapter.processTransfer(at(row, 'funds_received', memo(row, 'BRIDGE'))).status, 'MANUAL_REVIEW');
+  assert.equal(adapter.processTransfer(at(row, 'payment_processed')).status, 'MANUAL_REVIEW');
+  assert.equal(ledger.entries.length, 1);
+  assert.ok(adapter.listEvents().some(event => event.type === 'funds_received' && event.status === 'MATCHED'));
+});
+
 test('a transfer from a virtual account deposit or another product is ignored', async t => {
   const { adapter, ledger, transfers: [row] } = await fixture(t);
   const foreign = at(row, 'payment_processed', { id: randomUUID(), client_reference_id: null, ...memo(row, 'BRIDGE') });
@@ -167,6 +201,10 @@ test('a lost creation response still binds the webhook, once, by memo and refere
   await assert.rejects(lossy.createTransfer(request), /transport/);
   await assert.rejects(lossy.fetchTransfer(request), /Unknown transfer/);
   const [row] = remote.values();
+  // The signed creation event restores the ID, so polling can resume before any funding.
+  assert.equal(lossy.handleWebhook(...signed(at(row, 'awaiting_funds'), randomUUID(), { event_type: 'transfer.created' })).status, 'MATCHED');
+  const resumed = createBridgeAdapter(options);
+  assert.equal((await resumed.fetchTransfer(request)).id, row.id);
   assert.equal(lossy.handleWebhook(...signed(at(row, 'payment_processed'))).status, 'MATCHED');
   assert.equal(ledger.entries.length, 2);
   const second = at(row, 'payment_processed', { id: randomUUID() });

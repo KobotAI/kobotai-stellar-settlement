@@ -41,7 +41,7 @@ Use synthetic sandbox data. `type` defaults to `individual`; `business` and opti
 
 - `await bridge.fetchTransfer({ intent_id })` reads the reserved transfer. `processTransfer(transfer)` takes that trusted result; signed `transfer` webhooks go through `handleWebhook`.
 - The `blockchain_memo` alone selects the intent, never the amount. Two open intents for the same amount stay distinct. The transfer ID, `client_reference_id`, customer, wallet, gross and developer fee must then agree. A missing, unknown or wrong memo goes to `MANUAL_REVIEW` with no ledger effect.
-- `funds_received` or any later forward state posts the deposit leg. `payment_processed` with a complete receipt posts the delivery. `returned`, `undeliverable` and `refund_in_flight` are observations; `refunded`, `refund_failed` and `error` close the transfer. A transfer has no deposit ID, so the ledger uses the transfer ID in its place.
+- `funds_received` or any later forward state posts the deposit leg. `payment_processed` with a complete receipt posts the delivery. `returned`, `undeliverable` and `refund_in_flight` are observations; `refunded`, `refund_failed` and `error` close a transfer whose funding was seen; without that they go to review. `canceled` before funding is final and posts nothing. A repeated state is checked in full again before it counts as a duplicate. A transfer has no deposit ID, so the ledger uses the transfer ID in its place.
 - Bridge can also send `transfer` events for a virtual account deposit. Those carry the account's fixed memo and are ignored, because the account's own activity already covers them.
 - Virtual account activity doesn't report a memo, so those deposits are still matched by merchant and gross.
 
