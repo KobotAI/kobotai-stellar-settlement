@@ -236,7 +236,8 @@ test('timeout after a remote write and caller retry create only one fixed-fee tr
     source: { currency: 'usd', payment_rail: 'ach_push' },
     destination: { to_address: intent.merchant_wallet, currency: 'usdc', payment_rail: 'stellar', blockchain_memo: intent.id },
   });
-  await assert.rejects(adapter.createTransfer({ ...input, blockchain_memo: 'changed' }), /claimed/);
+  await assert.rejects(adapter.createTransfer({ ...input, blockchain_memo: 'changed' }), /Unsupported/);
+  await assert.rejects(adapter.createTransfer({ ...input, customer_id: 'changed' }), /claimed/);
   intents.rows = [{ ...intent, ...splitAmount(toStroops('25.01')) }];
   await assert.rejects(adapter.createTransfer(input), /whole cents/);
 });

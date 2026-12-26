@@ -21,6 +21,8 @@ export function redact(value) {
     if (idField.test(key) && /^[\w-][\w.:-]{0,127}$/.test(v) && !/^\d{7,}$/.test(v)) result[key] = v;
     if (amountField.test(key) && /^\d{1,12}(?:\.\d{1,16})?$/.test(v)) result[key] = v;
     if (tokenField.test(key) && /^[a-z][a-z_.]{0,63}$/i.test(v)) result[key] = v;
+    // Only an intent ID is public. Any other memo could be free text.
+    if (key === 'blockchain_memo' && /^PI-\d{8}-\d{4,}$/.test(v)) result[key] = v;
     if (['address', 'to_address', 'merchant_wallet'].includes(key) && StrKey.isValidEd25519PublicKey(v)) result[key] = v;
     if (['created_at', 'updated_at'].includes(key) && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v)) result[key] = v;
   }
