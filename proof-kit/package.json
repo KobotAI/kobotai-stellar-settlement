@@ -8,6 +8,7 @@
   "scripts": {
     "t01": "node t01-attribution.mjs",
     "t02": "node t02-bridge.mjs",
+    "t02:memo": "node t02-memo.mjs",
     "t02:redact": "node t02-redact.mjs",
     "t03": "node t03-idempotency.mjs",
     "t04": "node t04-timeout.mjs",
