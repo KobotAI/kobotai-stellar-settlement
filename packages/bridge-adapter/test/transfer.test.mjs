@@ -122,6 +122,24 @@ test('signed transfer webhooks: tampering rejected, replay and polling overlap h
   }
 });
 
+test('a repeated delivery with different or unreadable amounts goes to review and posts nothing more', async t => {
+  const other = { ...receipt, exchange_fee: '0.18', final_amount: '23.80' };
+  for (const [changed, reason] of [[{ ...receipt, final_amount: '100' }, 'INVALID_AMOUNTS'], [other, 'CONFLICTING_AMOUNTS'],
+    [undefined, 'INVALID_AMOUNTS']]) {
+    const { adapter, ledger, options, transfers: [row] } = await fixture(t);
+    assert.equal(adapter.processTransfer(at(row, 'payment_processed')).status, 'MATCHED');
+    const restart = createBridgeAdapter(options);
+    assert.equal(restart.processTransfer(at(row, 'payment_processed')).status, 'DUPLICATE');
+    const result = restart.handleWebhook(...signed(at(row, 'payment_processed', { receipt: changed })));
+    assert.equal(result.status, 'MANUAL_REVIEW');
+    assert.equal(result.reason, reason);
+    assert.equal(ledger.entries.length, 2);
+    const events = restart.listEvents().filter(event => event.type === 'payment_processed');
+    assert.deepEqual(events.map(event => event.status), ['MATCHED', 'MANUAL_REVIEW']);
+    assert.equal(events[0].merchant_amount, toStroops('23.90'));
+  }
+});
+
 test('skipped or late states never add a leg', async t => {
   const { adapter, ledger, transfers: [row] } = await fixture(t);
   assert.equal(adapter.processTransfer(at(row, 'payment_processed')).status, 'MATCHED');

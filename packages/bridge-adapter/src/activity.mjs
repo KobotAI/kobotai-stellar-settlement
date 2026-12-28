@@ -175,6 +175,8 @@ function transferCurrencies(row) {
     (receipt.final_amount_currency == null || receipt.final_amount_currency === 'usdc');
 }
 
+const transferKey = (...parts) => JSON.stringify(['transfer', ...parts]);
+
 // createTransfer sends the intent ID as the Stellar memo. Only that memo selects the intent;
 // the reserved transfer, customer, wallet and amounts must then agree with it.
 function attributeTransfer(state, row, event, { intents, now, feeAccount }) {
@@ -220,7 +222,20 @@ function attributeTransfer(state, row, event, { intents, now, feeAccount }) {
   // Every field above now agrees, so the ID is ours even before funding or after a lost creation response.
   claim.transfer_id = id;
   state.transfers.set(id, id);
-  if (transfer.seen.has(status)) return { ...event, status: 'DUPLICATE' };
+  let amounts = { amount: intent.amount };
+  if (status === 'payment_processed') {
+    try {
+      amounts = readAmounts({ type: status, receipt: row.receipt, developer_fee_amount: row.developer_fee }, intent.amount);
+    } catch { return review('INVALID_AMOUNTS'); }
+  }
+  if (transfer.seen.has(status)) {
+    // A repeat must report the delivery we already matched. Different amounts need a person.
+    const first = state.events.get(transferKey(id, status));
+    if (status === 'payment_processed' && Object.entries(amounts).some(([name, value]) => first?.[name] !== value)) {
+      return review('CONFLICTING_AMOUNTS');
+    }
+    return { ...event, status: 'DUPLICATE' };
+  }
   const step = transferStates.indexOf(status);
   const closed = closing[status];
   if (step < 0 && !closed && !returning.has(status)) {
@@ -246,12 +261,6 @@ function attributeTransfer(state, row, event, { intents, now, feeAccount }) {
     if (!(occurred <= time) || occurred < transfer.receivedAt) return review('INVALID_RETURN_TIME');
   } else if (!inWindow(intent, occurred) || !inWindow(intent, time) || (!transfer.intent && !isOpen(intent, time))) {
     return review('OUTSIDE_INTENT_WINDOW');
-  }
-  let amounts = { amount: intent.amount };
-  if (status === 'payment_processed') {
-    try {
-      amounts = readAmounts({ type: status, receipt: row.receipt, developer_fee_amount: row.developer_fee }, intent.amount);
-    } catch { return review('INVALID_AMOUNTS'); }
   }
 
   transfer.intent ??= structuredClone(intent);
@@ -322,7 +331,7 @@ export function activityProcessor(options) {
       // A repeated state is checked again in full before it counts as a duplicate.
       const result = attributeTransfer(state, row, event, options);
       const review = result.status === 'MANUAL_REVIEW';
-      const key = JSON.stringify(['transfer', bridge_transfer_id, type, ...(review ? ['review'] : [])]);
+      const key = transferKey(bridge_transfer_id, type, ...(review ? ['review'] : []));
       // Keep the first match and any review. A transfer that isn't ours leaves no observation.
       if (result.status !== 'DUPLICATE' && (result.status !== 'IGNORED' || result.intent_id)) state.events.set(key, result);
       return result;
