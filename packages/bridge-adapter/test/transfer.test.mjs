@@ -97,6 +97,8 @@ test('a matching memo cannot excuse a wrong wallet, customer, amount, fee, curre
     () => ({ on_behalf_of: 'other' }), () => ({ amount: '24.99' }), () => ({ amount: 25 }), () => ({ developer_fee: '0.99' }),
     () => ({ currency: 'eur' }), () => ({ id: randomUUID() }), () => ({ receipt: undefined }),
     () => ({ receipt: { ...receipt, final_amount: '24.00' } }), () => ({ receipt: { ...receipt, developer_fee: '2.0' } }),
+    () => ({ receipt: { ...receipt, destination_address: 'other' } }), () => ({ receipt: { ...receipt, final_currency: 'eurc' } }),
+    () => ({ destination_address: 'other' }), () => ({ destination_payment_rail: 'base' }),
     () => ({ updated_at: new Date(time + 120_000).toISOString() }),
   ]) {
     const { adapter, ledger, transfers: [row] } = await fixture(t);

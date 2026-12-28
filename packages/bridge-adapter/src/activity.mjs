@@ -206,7 +206,8 @@ function attributeTransfer(state, row, event, { intents, now, feeAccount }) {
   if (!claim?.fingerprint || (claim.transfer_id ? claim.transfer_id !== id : reference !== memo)) return review('TRANSFER_MISMATCH');
   const dest = row.destination;
   if (dest.to_address !== intent.merchant_wallet || dest.to_address.toUpperCase() === feeAccount.trim().toUpperCase() ||
-      dest.payment_rail !== 'stellar' || dest.currency !== 'usdc' || dest.bridge_wallet_id || dest.external_account_id) {
+      dest.payment_rail !== 'stellar' || dest.currency !== 'usdc' ||
+      !correctRoute(row, { address: intent.merchant_wallet, blockchain_memo: memo })) {
     return review('DESTINATION_MISMATCH');
   }
   if (!validSplit(intent)) return review('INVALID_SPLIT');
