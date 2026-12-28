@@ -111,7 +111,7 @@ async function wallet() {
   const status = script('verify-wallets.mjs', { SIGNED_CHALLENGE_XDR: '' });
   if (status) return status;
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  const signed = (await prompt.question('\nPaste the signed text here, then press Enter: ')).trim();
+  const signed = (await prompt.question('\nPaste the Signed transaction XDR here, then press Enter: ')).trim();
   prompt.close();
   return script('verify-wallets.mjs', { SIGNED_CHALLENGE_XDR: signed });
 }
